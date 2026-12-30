@@ -13,7 +13,7 @@ struct DeviceCanvas: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text("AM Infinity .97").font(.system(size: 24, weight: .semibold))
+                    Text(model.snapshot?.modelName ?? "AM Infinity").font(.system(size: 24, weight: .semibold))
                     Text("点选鼠标上的部件，设置它的操作").font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -59,7 +59,7 @@ struct OverviewPanel: View {
                 }
                 Section("电池") {
                     HStack {
-                        Label("剩余电量", systemImage: s.battery.symbol)
+                        Label("鼠标电量", systemImage: s.battery.symbol)
                         Spacer()
                         Text("\(s.battery.percent)%").monospacedDigit()
                     }
@@ -67,6 +67,18 @@ struct OverviewPanel: View {
                         .tint(s.battery.percent <= 10 ? .orange : .accentColor)
                         .accessibilityLabel("鼠标剩余电量").accessibilityValue("百分之 \(s.battery.percent)")
                     Text(s.battery.statusLabel).font(.callout).foregroundStyle(.secondary)
+                    if let spare = s.battery.sparePercent {
+                        Divider()
+                        HStack {
+                            Label("底座备用电池", systemImage: "battery.100percent.bolt")
+                            Spacer()
+                            Text("\(spare)%").monospacedDigit()
+                        }
+                        ProgressView(value: Double(spare), total: 100)
+                            .tint(spare >= 100 ? .green : .accentColor)
+                            .accessibilityLabel("底座备用电池电量").accessibilityValue("百分之 \(spare)")
+                        Text(spare >= 100 ? "备用电池已充满" : "底座正在为备用电池充电").font(.callout).foregroundStyle(.secondary)
+                    }
                 }
                 Section("连接") {
                     LabeledContent("连接方式", value: s.connection)
@@ -110,11 +122,20 @@ struct DevicePanel: View {
                 Text("当前为手动选择，已按你的黑色鼠标设置默认外观。此选择不改变设备灯光。").font(.caption).foregroundStyle(.secondary)
             }
             Section("设备") {
-                LabeledContent("型号", value: "AM Infinity .97")
+                LabeledContent("型号", value: model.snapshot?.modelName ?? "AM Infinity .97 / 8K")
                 LabeledContent("连接", value: model.snapshot?.connection ?? "未连接")
                 Text("同时连接时优先使用 USB，其次蓝牙，最后是 2.4G 接收器。").font(.caption).foregroundStyle(.secondary)
                 if let snapshot = model.snapshot {
                     LabeledContent("板载配置", value: "配置 \(snapshot.profile + 1)")
+                }
+                if let mouseVer = model.versions["mouse"] {
+                    LabeledContent("鼠标固件", value: mouseVer).monospacedDigit()
+                }
+                if let dongleVer = model.versions["dongle"] {
+                    LabeledContent("接收器固件", value: dongleVer).monospacedDigit()
+                }
+                if let rfVer = model.versions["dongleRF"] {
+                    LabeledContent("接收器 RF", value: rfVer).monospacedDigit()
                 }
             }
             Section("本地备份") {

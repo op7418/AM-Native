@@ -49,6 +49,14 @@ import Foundation
   let roundTrip=try JSONDecoder().decode(LightReceipt.self,from:JSONEncoder().encode(LightReceipt(before:before,after:after)))
   precondition(roundTrip.before==before && roundTrip.after==after)
   try LightState(settings:[0,5,0,1,100,0,1,100,0,1,100,92,201],pattern:[]).validate(.receiver)
-  print("PASS: lighting NV completeness, exact raw backups, 3 modes / 7 colors / speed boundaries, long fragmented frames, partial-write recovery, stale device/profile rejection")
+  // AM Infinity 8K dock RGB (0x88 / 0x08 with Format D checksum at byte 8)
+  let r88Fixture: [UInt8] = [0x88, 0x03, 0x04, 0x04, 0x08, 0xff, 0xff, 0xff] + Array(repeating: 0, count: 56)
+  let dock8KState = try AM8KProtocol.parseDockLight(r88Fixture)
+  precondition(dock8KState.settings == [3, 4, 4, 8, 255, 255, 255] && dock8KState.pattern.isEmpty)
+  let pkt08 = try AM8KProtocol.encodeDockLightWrite(dock8KState)
+  precondition(pkt08[0] == 0x08 && Array(pkt08[1...7]) == dock8KState.settings)
+  precondition(pkt08[8] == AM8KProtocol.checksum(pkt08[0...7]) && pkt08[9] == 0)
+  do { try dock8KState.validate(.mouse, model: .infinity8K); fatalError("8K mouse light accepted") } catch {}
+  print("PASS: lighting NV completeness, exact raw backups, 3 modes / 7 colors / speed boundaries, long fragmented frames, partial-write recovery, stale device/profile rejection, and AM Infinity 8K dock lighting")
  }
 }

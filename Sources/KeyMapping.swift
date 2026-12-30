@@ -28,6 +28,20 @@ struct KeyMapping: Codable, Equatable, Sendable {
     }
     var title: String {
         if let action = MappingAction.all.first(where: { $0.type == type && $0.params == params }) { return action.title }
+        if type == 0xFE, params.count == 4 {
+            switch params[0] {
+            case 0x14:
+                switch params[2] {
+                case 0x00: return "DPI 循环（保留）"
+                case 0x01: return "DPI +（保留）"
+                case 0x02: return "DPI -（保留）"
+                default: return "DPI 控制（保留）"
+                }
+            case 0x09: return "板载宏（保留）"
+            case 0x0B: return "连发按键（保留）"
+            default: return "自定义映射（保留）"
+            }
+        }
         return type == 8 ? "板载宏（保留）" : "自定义映射（保留）"
     }
 }
@@ -74,19 +88,134 @@ struct MappingReceipt: Codable, Sendable {
     let keyID: Int
 }
 
+extension AM8KProtocol {
+    private static func modBit(for hidMod: UInt8) -> UInt8? {
+        switch hidMod {
+        case 0xE0: return 1 // Left Ctrl
+        case 0xE1: return 2 // Left Shift
+        case 0xE2: return 4 // Left Alt
+        case 0xE3: return 8 // Left GUI/Cmd
+        default: return nil
+        }
+    }
+
+    static func decodeKeyAction(_ raw: [UInt8], controlID: Int) throws -> KeyMapping {
+        guard raw.count == 4 else { throw MouseError.message("8K 按键数据长度无效") }
+        let (a0, a1, a2, a3) = (raw[0], raw[1], raw[2], raw[3])
+        if a0 == 0x00 && a1 == 0x00 && a2 == 0x00 && a3 == 0x00 {
+            return KeyMapping(keyID: controlID, type: 0, params: [])
+        }
+        if a0 == 0x01 && a1 == 0x00 {
+            switch (a2, a3) {
+            case (0xF0, 0x00): return KeyMapping(keyID: controlID, type: 1, params: [])
+            case (0xF1, 0x00): return KeyMapping(keyID: controlID, type: 2, params: [])
+            case (0xF2, 0x00): return KeyMapping(keyID: controlID, type: 3, params: [])
+            case (0xF4, 0x00): return KeyMapping(keyID: controlID, type: 4, params: [])
+            case (0xF3, 0x00): return KeyMapping(keyID: controlID, type: 5, params: [])
+            case (0xF5, 0x01), (0xF9, 0x01): return KeyMapping(keyID: controlID, type: 12, params: [])
+            case (0xF5, 0xFF), (0xF9, 0xFF): return KeyMapping(keyID: controlID, type: 13, params: [])
+            default: break
+            }
+        }
+        if a0 == 0x03 && a1 == 0x00 && a3 == 0x00 && a2 != 0x00 {
+            return KeyMapping(keyID: controlID, type: 6, params: [a2, 0, 0, 0])
+        }
+        if a0 == 0x00 {
+            if a1 >= 0x04 && a1 <= 0xE7 && a2 == 0x00 && a3 == 0x00 {
+                return KeyMapping(keyID: controlID, type: 6, params: [0, 0, a1, 0])
+            }
+            if a1 == 0x00, let m1 = modBit(for: a2), a3 >= 0x04 && a3 <= 0xE7 {
+                return KeyMapping(keyID: controlID, type: 6, params: [0, 0, a3, m1])
+            }
+            if let m1 = modBit(for: a1), let m2 = modBit(for: a2), m1 != m2, a3 >= 0x04 && a3 <= 0xE7 {
+                return KeyMapping(keyID: controlID, type: 6, params: [0, 0, a3, m1 | m2])
+            }
+        }
+        return KeyMapping(keyID: controlID, type: 0xFE, params: raw)
+    }
+
+    static func encodeKeyAction(_ mapping: KeyMapping) throws -> [UInt8] {
+        if mapping.type == 0xFE {
+            guard mapping.params.count == 4 else { throw MouseError.message("8K 保留按键数据无效") }
+            return mapping.params
+        }
+        switch mapping.type {
+        case 0: return [0x00, 0x00, 0x00, 0x00]
+        case 1: return [0x01, 0x00, 0xF0, 0x00]
+        case 2: return [0x01, 0x00, 0xF1, 0x00]
+        case 3: return [0x01, 0x00, 0xF2, 0x00]
+        case 4: return [0x01, 0x00, 0xF4, 0x00]
+        case 5: return [0x01, 0x00, 0xF3, 0x00]
+        case 12: return [0x01, 0x00, 0xF5, 0x01]
+        case 13: return [0x01, 0x00, 0xF5, 0xFF]
+        case 6:
+            guard mapping.params.count == 4 else { throw MouseError.message("快捷键参数不完整") }
+            let consumer = mapping.params[0]
+            let key = mapping.params[2]
+            let modMask = mapping.params[3]
+            if consumer != 0 && key == 0 && modMask == 0 {
+                return [0x03, 0x00, consumer, 0x00]
+            }
+            guard key >= 0x04 && key <= 0xE7 else { throw MouseError.message("8K 快捷键键值超出范围") }
+            var mods: [UInt8] = []
+            if (modMask & 1) != 0 { mods.append(0xE0) }
+            if (modMask & 2) != 0 { mods.append(0xE1) }
+            if (modMask & 4) != 0 { mods.append(0xE2) }
+            if (modMask & 8) != 0 { mods.append(0xE3) }
+            guard mods.count <= 2 else { throw MouseError.message("8K 最多支持 2 个修饰键组合") }
+            if mods.isEmpty { return [0x00, key, 0x00, 0x00] }
+            if mods.count == 1 { return [0x00, 0x00, mods[0], key] }
+            return [0x00, mods[0], mods[1], key]
+        default:
+            throw MouseError.message("8K 不支持此按键映射类型")
+        }
+    }
+
+    static func parseKeymap(_ bytes: [UInt8], identity: UInt64, profile: Int) throws -> MappingSnapshot {
+        guard bytes.count == reportSize else { throw MouseError.message("8K 按键表响应长度无效") }
+        let maps = try keySlots.map { slot in
+            try decodeKeyAction(Array(bytes[slot.offset..<(slot.offset + 4)]), controlID: slot.controlID)
+        }
+        return MappingSnapshot(identity: identity, profile: profile, mappings: maps)
+    }
+
+    static func encodeChangeKey(profile: Int, mapping: KeyMapping) throws -> [UInt8] {
+        guard (0..<8).contains(profile) else { throw MouseError.message("8K 配置编号无效") }
+        guard let slot = keySlots.first(where: { $0.controlID == mapping.keyID }) else {
+            throw MouseError.message("8K 按键编号无效")
+        }
+        let action = try encodeKeyAction(mapping)
+        return try formatC(header: [0x50, UInt8(profile), slot.am30KeyID, 0, 0, 0, 0], data: action)
+    }
+}
+
 extension MouseDevice {
     func readMappings() throws -> MappingSnapshot {
+        if let t8k = transport8K {
+            let profile = try t8k.readProfile()
+            let resp = try t8k.queryMouse(AM8KProtocol.formatA(0xD0, args: [UInt8(profile), 0]), expectResponse: true)
+            guard try t8k.readProfile() == profile else { throw MouseError.message("读取期间配置已切换") }
+            return try AM8KProtocol.parseKeymap(resp, identity: identity, profile: profile)
+        }
         let profile = try readProfile()
         let maps = try (1...7).map { try KeyMapping.parse(command(0x30c3, payload: [UInt8($0)]), expectedID: $0) }
         guard try readProfile() == profile else { throw MouseError.message("读取期间配置已切换") }
         return MappingSnapshot(identity: identity, profile: profile, mappings: maps)
     }
     func writeMapping(_ mapping: KeyMapping, profile: Int) throws {
+        if let t8k = transport8K {
+            guard try t8k.readProfile() == profile else { throw MouseError.message("板载配置已切换，取消写入") }
+            let pkt = try AM8KProtocol.encodeChangeKey(profile: profile, mapping: mapping)
+            _ = try t8k.queryMouse(pkt, expectResponse: false)
+            Thread.sleep(forTimeInterval: 0.25)
+            return
+        }
         guard (1...7).contains(mapping.keyID), mapping.params.count <= 51 else { throw MouseError.message("此映射长度尚不支持安全恢复") }
         guard try readProfile() == profile else { throw MouseError.message("板载配置已切换，取消写入") }
         _ = try command(0x30c2, payload: [UInt8(mapping.keyID), mapping.type] + mapping.params)
     }
     func firmwareVersions() -> [String: String] {
+        if let t8k = transport8K { return t8k.firmwareVersions() }
         var versions: [String: String] = [:]
         for (kind, route) in [("mouse", self.route), ("dongle", UInt8(0))] {
             if kind == "dongle" && productID != 1795 { continue }

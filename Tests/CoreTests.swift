@@ -69,6 +69,43 @@ struct CoreTests {
         for ambiguous in [[usb, usb], [bluetooth, bluetooth], [dongle, dongle], []] {
             do { _ = try MouseInterface.select(ambiguous); fatalError("Ambiguous/missing interface accepted") } catch {}
         }
-        print("PASS: real DPI/battery fixtures, all-stage restoration, malformed replies, fragmented replies, route isolation, multiple frames, BLE fragmentation, connection precedence and ambiguity")
+        // AM Infinity 8K (AM30) discovery, checksums, battery, and DPI RMW tests
+        let dock8K = MouseInterface(vendorID: 0x3151, productID: 0x5007, productName: "AM INFINITY 8K MOUSE", transport: "USB", usagePage: 0xFFFF, usage: 0x02, featureSize: 64)
+        let wired8K = MouseInterface(vendorID: 0x3151, productID: 0x402A, productName: "AM INFINITY 8K MOUSE", transport: "USB", usagePage: 0xFFFF, usage: 0x02, featureSize: 64)
+        let pointer8K = MouseInterface(vendorID: 0x3151, productID: 0x5007, productName: "AM INFINITY 8K MOUSE", transport: "USB", usagePage: 0x0001, usage: 0x02, featureSize: 0)
+        try check(dock8K.connection == .receiver && dock8K.modelKind == .infinity8K)
+        try check(wired8K.connection == .usb && wired8K.modelKind == .infinity8K)
+        try check(pointer8K.connection == nil && pointer8K.modelKind == nil)
+        try check(try MouseInterface.select([pointer8K, dock8K, wired8K]) == 2) // wired beats 2.4G dock
+        // Format A/B/C checksum at byte 7 vs Format D (0x08) checksum at byte 8
+        let d6Req = AM8KProtocol.formatA(0xD6)
+        try check(d6Req.count == 64 && d6Req[0] == 0xD6 && d6Req[7] == 0x29)
+        let dockLedReq = AM8KProtocol.formatD(effect: 3, speed: 4, brightness: 4, option: 8, r: 255, g: 255, b: 255)
+        let expectedLedCksum = AM8KProtocol.checksum(dockLedReq[0...7])
+        try check(dockLedReq[0] == 0x08 && dockLedReq[7] == 255 && dockLedReq[8] == expectedLedCksum && dockLedReq[9] == 0)
+        // Live 0xF7 + 0xD6 battery fixture
+        var f7Fixture = [UInt8](repeating: 0, count: 64)
+        f7Fixture[2] = 0x25; f7Fixture[5] = 0x01; f7Fixture[6] = 0x02; f7Fixture[10] = 88
+        var d6Fixture = [UInt8](repeating: 0, count: 64)
+        d6Fixture[0] = 0xD6; d6Fixture[1] = 1; d6Fixture[2] = 1; d6Fixture[3] = 37
+        let bat8K = try AM8KProtocol.parseBattery(dockStatus: f7Fixture, liveD6: d6Fixture)
+        try check(bat8K.percent == 37 && bat8K.charging == true && bat8K.sparePercent == 88)
+        // Live 0xD4 DPI fixture & 0x54 RMW round-trip
+        let d4Fixture: [UInt8] = [
+            0xd4, 0x00, 0x04, 0x08, 0x00, 0x00, 0x00, 0x2b,
+            0x90, 0x01, 0x20, 0x03, 0xb0, 0x04, 0x40, 0x06, 0xf6, 0x09, 0x00, 0x19, 0x10, 0x27, 0x30, 0x75,
+            0x90, 0x01, 0x20, 0x03, 0xb0, 0x04, 0x40, 0x06, 0xf6, 0x09, 0x00, 0x19, 0x10, 0x27, 0x30, 0x75,
+            0xff, 0x00, 0x00, 0xff, 0x32, 0x00, 0xff, 0xff, 0x00, 0x00, 0xff, 0x00, 0x00, 0xff, 0xff, 0x00,
+            0x00, 0xff, 0xff, 0x00, 0xff, 0xff, 0xff, 0xff
+        ]
+        let dpi8K = try AM8KProtocol.parseDPI(d4Fixture)
+        try check(dpi8K.currentIndex == 4 && dpi8K.stageCount == 8 && dpi8K.current.x == 2550 && dpi8K.stages[7].x == 30000)
+        let write54 = try AM8KProtocol.encodeDPIWrite(dpi8K, replacing: DPIStage(index: 1, x: 1000, y: 1200))
+        try check(write54[0] == 0x54 && write54[7] == AM8KProtocol.checksum(write54[0...6]))
+        try check(word(write54, 10) == 1000 && word(write54, 26) == 1200)
+        try check(Array(write54[40..<64]) == Array(d4Fixture[40..<64])) // RGB preserved
+        let expected8K = expectedPayload(dpi8K, replacing: DPIStage(index: 1, x: 1000, y: 1200))
+        try check(expected8K[0] == 0xD4 && word(expected8K, 10) == 1000 && word(expected8K, 26) == 1200)
+        print("PASS: real DPI/battery fixtures, all-stage restoration, malformed replies, fragmented replies, route isolation, multiple frames, BLE fragmentation, connection precedence, ambiguity, and AM Infinity 8K protocol")
     }
 }

@@ -176,7 +176,8 @@ struct AMNativeApp: App {
             }
         MenuBarExtra("AM Native", systemImage: "computermouse") {
             if let snapshot = model.snapshot {
-                Text("AM Infinity .97 · \(snapshot.battery.percent)%")
+                let spareText = snapshot.battery.sparePercent.map { " · 底座 \($0)%" } ?? ""
+                Text("\(snapshot.modelName) · \(snapshot.battery.percent)%\(spareText)")
                 Text("DPI \(snapshot.dpi.current.displayValue)")
             } else { Text("鼠标未连接") }
             if updates.newCount > 0 { Text("官方有 \(updates.newCount) 项更新") }
@@ -273,7 +274,7 @@ struct RootView: View {
         .background(WindowChrome())
         .toolbarBackground(.hidden, for: .windowToolbar)
         .navigationTitle("AM Native")
-        .navigationSubtitle("AM Infinity .97")
+        .navigationSubtitle(model.snapshot?.modelName ?? "AM Infinity")
         .frame(minWidth: 760, minHeight: 580)
         .task {
             await model.refresh()
