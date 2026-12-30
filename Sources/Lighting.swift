@@ -9,7 +9,18 @@ enum LightTarget: String, Codable, CaseIterable, Identifiable, Sendable {
 struct LightState: Codable, Equatable, Sendable {
     var settings: [UInt8]
     var pattern: [UInt8]
-    func validate(_ target: LightTarget) throws {
+    func validate(_ target: LightTarget, model: MouseModelKind = .infinity97) throws {
+        if model == .infinity8K {
+            guard target == .receiver else {
+                throw MouseError.message("AM Infinity 8K 鼠标本体不支持独立光效动画，请在“接收器”页调整底座 RGB 灯光。")
+            }
+            guard settings.count == 7, pattern.isEmpty,
+                  (0...8).contains(settings[0]), (0...4).contains(settings[1]),
+                  (0...4).contains(settings[2]), (0...8).contains(settings[3]) else {
+                throw MouseError.message("8K 底座灯效数据不完整或格式未知，未启用写入。")
+            }
+            return
+        }
         if target == .mouse {
             guard settings.count == 3, settings[0] <= 1, settings[1] <= 2, (1...10).contains(settings[2]),
                   pattern.count >= 7, pattern.count <= 8192, pattern[0] == 1,
@@ -94,13 +105,45 @@ struct LightSnapshot: Codable, Equatable, Sendable {
     let identity: UInt64
     let profile: Int
     let state: LightState
-    func replacing(_ state: LightState) -> Self { Self(target: target,identity: identity,profile: profile,state: state) }
-    func sameDevice(_ other: Self) -> Bool { target == other.target && identity == other.identity && profile == other.profile }
+    let modelKind: MouseModelKind
+    init(target: LightTarget, identity: UInt64, profile: Int, state: LightState, modelKind: MouseModelKind = .infinity97) {
+        self.target = target
+        self.identity = identity
+        self.profile = profile
+        self.state = state
+        self.modelKind = modelKind
+    }
+    func replacing(_ state: LightState) -> Self { Self(target: target, identity: identity, profile: profile, state: state, modelKind: modelKind) }
+    func sameDevice(_ other: Self) -> Bool { target == other.target && identity == other.identity && profile == other.profile && modelKind == other.modelKind }
 }
 struct LightReceipt: Codable, Sendable { let before: LightSnapshot; let after: LightSnapshot }
 
+extension AM8KProtocol {
+    static func parseDockLight(_ bytes: [UInt8]) throws -> LightState {
+        guard bytes.count >= 8, bytes[0] == 0x88 else { throw MouseError.message("8K 底座灯效响应无效") }
+        let state = LightState(settings: Array(bytes[1...7]), pattern: [])
+        try state.validate(.receiver, model: .infinity8K)
+        return state
+    }
+
+    static func encodeDockLightWrite(_ state: LightState) throws -> [UInt8] {
+        try state.validate(.receiver, model: .infinity8K)
+        let s = state.settings
+        return formatD(effect: s[0], speed: s[1], brightness: s[2], option: s[3], r: s[4], g: s[5], b: s[6])
+    }
+}
+
 extension MouseDevice {
     func readLight(_ target: LightTarget) throws -> LightSnapshot {
+        if let t8k = transport8K {
+            guard target == .receiver else {
+                throw MouseError.message("AM Infinity 8K 鼠标本体不支持独立光效动画，请切换到“接收器”调整底座灯光。")
+            }
+            guard t8k.isDongle else { throw MouseError.message("8K 底座灯效仅在 2.4G 底座连接时可用。") }
+            let resp = try t8k.queryDirect(AM8KProtocol.formatA(0x88), expectResponse: true, delayMs: 30)
+            let state = try AM8KProtocol.parseDockLight(resp)
+            return LightSnapshot(target: .receiver, identity: identity, profile: -1, state: state, modelKind: .infinity8K)
+        }
         let profile = target == .mouse ? try readProfile() : -1
         let state: LightState
         if target == .mouse {
@@ -118,11 +161,21 @@ extension MouseDevice {
             guard try readProfile() == profile else { throw MouseError.message("读取期间板载配置变化") }
         } else { state = LightState(settings:try command(0x300e,routeOverride:0),pattern:[]) }
         try state.validate(target)
-        return LightSnapshot(target:target,identity:identity,profile:profile,state:state)
+        return LightSnapshot(target:target,identity:identity,profile:profile,state:state,modelKind:.infinity97)
     }
     func writeLight(_ desired: LightSnapshot) throws {
-        try desired.state.validate(desired.target)
+        try desired.state.validate(desired.target, model: desired.modelKind)
         guard identity == desired.identity else { throw MouseError.message("连接已变化，请重新读取灯效") }
+        if let t8k = transport8K {
+            guard desired.modelKind == .infinity8K, desired.target == .receiver, t8k.isDongle else {
+                throw MouseError.message("8K 仅支持写入 2.4G 底座 RGB 灯效。")
+            }
+            let pkt = try AM8KProtocol.encodeDockLightWrite(desired.state)
+            _ = try t8k.queryDirect(pkt, expectResponse: false)
+            Thread.sleep(forTimeInterval: 0.15)
+            return
+        }
+        guard desired.modelKind == .infinity97 else { throw MouseError.message("设备型号不匹配，取消写入") }
         if desired.target == .receiver {
             _ = try command(0x300d,payload:desired.state.settings,routeOverride:0,waitForReply:false)
         } else {
@@ -154,7 +207,7 @@ actor LightingService {
     }
     func apply(_ state: LightState, expected: LightSnapshot) throws -> LightReceipt {
         guard !hasPending(), !["pending.json","mapping-pending.json"].contains(where:{FileManager.default.fileExists(atPath:MouseService.backupDirectory.appendingPathComponent($0).path)}) else { throw MouseError.message("请先恢复未完成的配置修改") }
-        try state.validate(expected.target)
+        try state.validate(expected.target, model: expected.modelKind)
         let d = try device(expected.target), before = try d.readLight(expected.target)
         if expected.target == .mouse && d.connectionKind == .receiver && state.pattern.count > 128 {
             throw MouseError.message("此动画请使用蓝牙或 USB 保存。")
